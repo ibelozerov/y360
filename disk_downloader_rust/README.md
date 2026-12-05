@@ -2,7 +2,29 @@
 
 Перенос [disk_downloader](https://github.com/abugrin/disk_downloader/tree/61c7b56) для личных и общих Дисков Яндекс 360. Для запуска собранной программы нужен только исполняемый файл.
 
-## Сборка и запуск
+## Быстрый запуск через uvx
+
+Команда `uvx` входит в комплект [uv](https://docs.astral.sh/uv/getting-started/installation/). Также нужны Git и Rust 1.89 или новее с Cargo в `PATH`. При первом запуске `uvx` соберёт бинарник из GitHub и сохранит его в кэше.
+
+Откройте терминал в папке выгрузки и запустите меню:
+
+```sh
+uvx --from 'git+https://github.com/ibelozerov/y360.git#subdirectory=disk_downloader_rust' disk-downloader
+```
+
+Чтобы посмотреть справку, добавьте `--help` после `disk-downloader`.
+
+## Установка команды для регулярного использования
+
+```sh
+uv tool install 'git+https://github.com/ibelozerov/y360.git#subdirectory=disk_downloader_rust'
+disk-downloader --configure
+disk-downloader --email user@example.com
+```
+
+Если терминал не находит команду, выполните `uv tool update-shell` и откройте новый терминал. Для обновления используйте `uv tool upgrade y360-disk-downloader`.
+
+## Сборка через Cargo
 
 Нужен Rust 1.89 или новее. Соберите программу из папки проекта.
 

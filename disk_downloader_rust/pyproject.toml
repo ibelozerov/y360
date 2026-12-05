@@ -1,0 +1,13 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "y360-disk-downloader"
+version = "0.13.0"
+description = "Загрузчик личных и общих Дисков Яндекс 360"
+readme = "README.md"
+
+[tool.maturin]
+bindings = "bin"
+locked = true
