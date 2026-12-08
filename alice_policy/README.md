@@ -56,8 +56,8 @@ CLI передаёт `Idempotency-Key` при создании и `ETag` чер�
 ```sh
 git clone https://github.com/ibelozerov/y360.git
 cd y360/alice_policy
-uv run --locked python -m y360_policy_access.cli
-uv run --locked python -m unittest -v
+uv run python -m y360_policy_access.cli
+uv run python -m unittest -v
 ```
 
 Тесты подменяют обращения к Яндекс API.
