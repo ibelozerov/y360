@@ -1,0 +1,14 @@
+[project]
+name = "y360-policy-access"
+version = "0.1.0"
+description = "Управление политиками доступа Яндекс 360 из терминала"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+y360-policy = "y360_policy_access.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"

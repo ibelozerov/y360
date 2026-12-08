@@ -1,0 +1,272 @@
+import argparse
+import getpass
+import json
+import sys
+import sqlite3
+import warnings
+
+from . import api
+from .credentials import config_path, load, save, validate
+from .operations import finish_operation, idempotency_key, operation_id
+
+ALISA_TYPE = "alisa_business_access"
+PAGE_SIZE = 15
+
+
+def input_token():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass("OAuth-токен администратора: ").strip()
+        except getpass.GetPassWarning:
+            raise ValueError("Для скрытого ввода токена запустите команду в интерактивном терминале.") from None
+
+
+def read_catalog(credentials):
+    token, org_id = credentials.token, credentials.org_id
+    users = api.directory(token, org_id, "users")
+    groups = api.directory(token, org_id, "groups")
+    print(f"Организация {org_id}. Загружено пользователей: {len(users)}, групп: {len(groups)}.")
+    return users, groups
+
+
+def login(path, previous=None):
+    default = previous.org_id if previous else ""
+    prompt = f"ID организации [{default}]: " if default else "ID организации: "
+    org_id = input(prompt).strip() or default
+    credentials = validate(org_id, input_token())
+    catalog = read_catalog(credentials)
+    save(path, credentials)
+    print("Учётные данные сохранены.")
+    return credentials, catalog
+
+
+def print_text(value):
+    # Directory and policy names may contain terminal control characters.
+    return "".join(char for char in str(value) if char.isprintable())
+
+
+def select_rows(rows, label, *, multiple=False):
+    selected = {}
+    page = 0
+    query = ""
+    print(f"\n{label}")
+    print("Команды: /поиск, n — далее, p — назад, q — отмена.")
+    if multiple:
+        print("Введите номера через пробел для выбора или снятия отметки. Enter — готово.")
+    while True:
+        matches = [row for row in rows if query in row["search"]]
+        visible = matches[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+        if not visible:
+            print("Нет совпадений.")
+        for index, row in enumerate(visible, start=1):
+            mark = ("[x] " if row["id"] in selected else "[ ] ") if multiple else ""
+            print(f"{index:2}. {mark}{print_text(row['label'])}")
+        pages = max(1, (len(matches) + PAGE_SIZE - 1) // PAGE_SIZE)
+        print(f"Страница {page + 1} из {pages}." + (f" Выбрано: {len(selected)}." if multiple else ""))
+        command = input("> ").strip()
+        if command == "q":
+            return None
+        if not command and multiple:
+            return list(selected.values())
+        if command.startswith("/"):
+            query, page = command[1:].strip().casefold(), 0
+            continue
+        if command == "p":
+            page = max(0, page - 1)
+            continue
+        if command == "n":
+            page = min(pages - 1, page + 1)
+            continue
+        indices = command.split()
+        valid_indices = {str(n) for n in range(1, len(visible) + 1)}
+        if not indices or any(i not in valid_indices for i in indices):
+            print("Введите номер из списка или команду.")
+            continue
+        if not multiple:
+            if len(indices) == 1:
+                return visible[int(indices[0]) - 1]["id"]
+            print("Выберите один тип политики.")
+            continue
+        for index in dict.fromkeys(indices):
+            row = visible[int(index) - 1]
+            if row["id"] in selected:
+                del selected[row["id"]]
+            else:
+                selected[row["id"]] = row
+
+
+def choose_type(credentials):
+    try:
+        types = api.policy_types(credentials.token, credentials.org_id)
+    except api.ApiError as error:
+        print(error, file=sys.stderr)
+        answer = input("Использовать известный тип «Доступ к Алисе AI»? [д/Н]: ").strip().casefold()
+        return ALISA_TYPE if answer in {"д", "да"} else None
+    if not types:
+        print("Settings Hub вернул пустой список типов.")
+        return None
+    rows = []
+    for item in types:
+        title = item["title"]
+        code = item["id"]
+        label = f"{title} · {code}" if title != code else code
+        rows.append({"id": code, "label": label, "search": label.casefold()})
+    return select_rows(rows, "Типы политик")
+
+
+def select_subjects(rows, title):
+    choices = []
+    for row in rows:
+        label = " · ".join(dict.fromkeys(str(value) for value in (row["name"], row["detail"], row["id"]) if value))
+        choices.append({"id": row["id"], "label": label, "search": label.casefold()})
+    return select_rows(choices, title, multiple=True) if choices else []
+
+
+def read_settings(policy_type):
+    default = [{"setting_slug": "enabled", "value": {"type": "boolean", "boolean": True}}] if policy_type == ALISA_TYPE else []
+    hint = "enabled=true" if default else "настройки по умолчанию"
+    raw = input(f"Настройки JSON (Enter — {hint}): ").strip()
+    if not raw:
+        return default
+    settings = json.loads(raw)
+    if not isinstance(settings, list) or not all(
+        isinstance(item, dict) and isinstance(item.get("setting_slug"), str)
+        and item["setting_slug"].strip() and isinstance(item.get("value"), dict)
+        and isinstance(item["value"].get("type"), str)
+        for item in settings
+    ):
+        raise ValueError("Настройки должны быть массивом объектов с setting_slug и типизированным value.")
+    return settings
+
+
+def assign(credentials, catalog, operations_path):
+    policy_type = choose_type(credentials)
+    if policy_type is None:
+        return
+    name = input("Название политики: ").strip()
+    if not 0 < len(name) <= 255:
+        raise ValueError("Введите название длиной от 1 до 255 символов.")
+    settings = read_settings(policy_type)
+    users = select_subjects(catalog[0], "Выберите пользователей")
+    if users is None:
+        return
+    groups = select_subjects(catalog[1], "Выберите группы")
+    if groups is None:
+        return
+    subjects = [{"type": kind, "id": item["id"]}
+                for kind, rows in (("user", users), ("group", groups)) for item in rows]
+    if not subjects:
+        print("Получатели не выбраны.")
+        return
+    print(f"\nОрганизация {credentials.org_id} · {policy_type} · {print_text(name)}")
+    for title, rows in (("Пользователи", users), ("Группы", groups)):
+        print(f"{title} ({len(rows)})")
+        for item in rows:
+            print(f"  {print_text(item['label'])}")
+    if input("Создать и назначить политику? [д/Н]: ").strip().casefold() not in {"д", "да"}:
+        return
+    operation = operation_id(credentials.org_id, policy_type, name)
+    try:
+        key, reused = idempotency_key(operations_path, operation)
+    except sqlite3.Error:
+        raise ValueError("Не удалось сохранить Idempotency-Key. Запрос создания не отправлен.") from None
+    if reused:
+        print("Для повторного POST использую сохранённый Idempotency-Key.")
+    policy_id = api.create_policy(credentials.token, credentials.org_id, name, subjects,
+                                  key, policy_type, settings)
+    print(f"Политика {print_text(policy_id)} создана. Назначений: {len(subjects)}.")
+    try:
+        finish_operation(operations_path, operation, key)
+    except sqlite3.Error:
+        print("Не удалось удалить завершённую операцию из локального журнала.", file=sys.stderr)
+
+
+def check_access(credentials):
+    org_id = credentials.org_id
+    probes = (
+        ("directory:read_users", f"{api.DIRECTORY}/{org_id}/users?page=1&perPage=1"),
+        ("directory:read_groups", f"{api.DIRECTORY}/{org_id}/groups?page=1&perPage=1"),
+        ("Чтение типов политик", f"{api.SETTINGS_HUB}/{org_id}/policy-types"),
+    )
+    print(f"Проверка доступа · организация {org_id}")
+    failed = False
+    for label, url in probes:
+        try:
+            api.upstream("GET", url, credentials.token, expected={200})
+        except api.ApiError as error:
+            failed = True
+            print(f"{label} · не подтверждён: {print_text(error)}")
+        else:
+            print(f"{label} · чтение доступно")
+    print("settings_hub:write_policies · не проверен. Для подтверждения нужна операция записи.")
+    return 1 if failed else 0
+
+
+def report(error):
+    print(f"Ошибка: {print_text(error)}", file=sys.stderr)
+    if isinstance(error, api.ApiError) and error.policy_id:
+        print(f"ID созданной политики: {print_text(error.policy_id)}. Проверьте её состояние перед повтором.",
+              file=sys.stderr)
+
+
+def menu(path):
+    credentials = load(path)
+    catalog = None
+    if credentials is None:
+        credentials, catalog = login(path)
+    while True:
+        print(f"\nЯндекс 360 · организация {credentials.org_id}")
+        print("1. Создать и назначить политику\n2. Сменить организацию или токен\n3. Проверить права токена\n0. Выход")
+        choice = input("> ").strip()
+        try:
+            if choice == "0":
+                return 0
+            if choice == "1":
+                catalog = catalog or read_catalog(credentials)
+                assign(credentials, catalog, path.with_name("pending-operations.sqlite3"))
+                catalog = None
+            elif choice == "2":
+                credentials, catalog = login(path, credentials)
+            elif choice == "3":
+                check_access(credentials)
+            else:
+                print("Введите 1, 2, 3 или 0.")
+        except (api.ApiError, ValueError, OSError) as error:
+            report(error)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Политики доступа Яндекс 360")
+    parser.add_argument("command", nargs="?", default="menu", choices=("menu", "login", "logout", "check"),
+                        help="menu — меню, login — сохранить вход, logout — удалить вход, check — проверить права")
+    args = parser.parse_args(argv)
+    path = config_path()
+    try:
+        if args.command == "logout":
+            path.unlink(missing_ok=True)
+            print("Локальные учётные данные удалены.")
+        elif args.command == "login":
+            try:
+                previous = load(path)
+            except ValueError:
+                previous = None
+            login(path, previous)
+        elif args.command == "check":
+            credentials = load(path)
+            if credentials is None:
+                raise ValueError("Сначала сохраните вход командой login.")
+            return check_access(credentials)
+        else:
+            return menu(path)
+    except (api.ApiError, ValueError, OSError) as error:
+        report(error)
+        return 1
+    except (EOFError, KeyboardInterrupt):
+        print("\nВыход.")
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
