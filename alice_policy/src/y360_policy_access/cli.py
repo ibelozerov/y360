@@ -182,6 +182,14 @@ def assign(credentials, catalog, operations_path):
         print("Не удалось удалить завершённую операцию из локального журнала.", file=sys.stderr)
 
 
+def show_policies(credentials):
+    policies = api.list_policies(credentials.token, credentials.org_id)
+    print(f"Организация {credentials.org_id} · созданных политик: {len(policies)}")
+    for policy in policies:
+        print(" · ".join(print_text(policy[key]) for key in ("id", "policy_type", "name")))
+    return 0
+
+
 def check_access(credentials):
     org_id = credentials.org_id
     probes = (
@@ -217,7 +225,7 @@ def menu(path):
         credentials, catalog = login(path)
     while True:
         print(f"\nЯндекс 360 · организация {credentials.org_id}")
-        print("1. Создать и назначить политику\n2. Сменить организацию или токен\n3. Проверить права токена\n0. Выход")
+        print("1. Создать и назначить политику\n2. Сменить организацию или токен\n3. Проверить права токена\n4. Список созданных политик\n0. Выход")
         choice = input("> ").strip()
         try:
             if choice == "0":
@@ -230,16 +238,18 @@ def menu(path):
                 credentials, catalog = login(path, credentials)
             elif choice == "3":
                 check_access(credentials)
+            elif choice == "4":
+                show_policies(credentials)
             else:
-                print("Введите 1, 2, 3 или 0.")
+                print("Введите 1, 2, 3, 4 или 0.")
         except (api.ApiError, ValueError, OSError) as error:
             report(error)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Политики доступа Яндекс 360")
-    parser.add_argument("command", nargs="?", default="menu", choices=("menu", "login", "logout", "check"),
-                        help="menu — меню, login — сохранить вход, logout — удалить вход, check — проверить права")
+    parser.add_argument("command", nargs="?", default="menu", choices=("menu", "login", "logout", "check", "list"),
+                        help="menu — меню, login — сохранить вход, logout — удалить вход, check — проверить права, list — показать политики")
     args = parser.parse_args(argv)
     path = config_path()
     try:
@@ -252,11 +262,11 @@ def main(argv=None):
             except ValueError:
                 previous = None
             login(path, previous)
-        elif args.command == "check":
+        elif args.command in ("check", "list"):
             credentials = load(path)
             if credentials is None:
                 raise ValueError("Сначала сохраните вход командой login.")
-            return check_access(credentials)
+            return check_access(credentials) if args.command == "check" else show_policies(credentials)
         else:
             return menu(path)
     except (api.ApiError, ValueError, OSError) as error:

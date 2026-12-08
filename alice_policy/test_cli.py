@@ -94,3 +94,14 @@ class CliTests(unittest.TestCase):
         keys = [call.args[4] for call in create.call_args_list]
         self.assertEqual(keys[0], keys[1])
         self.assertNotEqual(keys[1], keys[2])
+
+    def test_list_prints_policies_using_saved_login(self):
+        rows = [{"id": "p1", "policy_type": "alisa_business_access", "name": "Пилот"}]
+        with (
+            patch("y360_policy_access.cli.load", return_value=Credentials("7654321", "fake-token")),
+            patch.object(api, "list_policies", return_value=rows) as get_policies,
+            redirect_stdout(StringIO()) as output,
+        ):
+            self.assertEqual(cli.main(["list"]), 0)
+        get_policies.assert_called_once_with("fake-token", "7654321")
+        self.assertIn("p1 · alisa_business_access · Пилот", output.getvalue())

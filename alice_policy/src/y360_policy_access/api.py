@@ -1,7 +1,7 @@
 import http.client
 import json
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 DIRECTORY = "https://api360.yandex.net/directory/v1/org"
 SETTINGS_HUB = "https://cloud-api.yandex.net/v1/settings-hub/organizations"
@@ -34,7 +34,7 @@ def upstream(method, url, token, *, expected, headers=None, body=None):
                 429: "Превышен лимит запросов.",
             }
             message = f"Яндекс API вернул HTTP {response.status}. {details.get(response.status, '')}".strip()
-            request_id = response.getheader("X-Request-ID", "")
+            request_id = response.getheader("Yandex-Cloud-Request-ID") or response.getheader("X-Request-ID", "")
             if re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", request_id) and token not in request_id:
                 message += f" ID запроса: {request_id}."
             raise ApiError(message)
@@ -122,6 +122,35 @@ def policy_types(token, org_id):
             raise ApiError("Settings Hub вернул некорректный токен следующей страницы.")
         seen_tokens.add(page_token)
     raise ApiError("Превышен предел страниц списка типов политик.")
+
+
+def list_policies(token, org_id):
+    endpoint = f"{SETTINGS_HUB}/{org_id}/policies"
+    policies = []
+    iteration_key = None
+    seen_keys = set()
+    for _ in range(1000):
+        url = endpoint
+        if iteration_key is not None:
+            url += "?" + urlencode({"iteration_key": iteration_key})
+        try:
+            data, _ = upstream("GET", url, token, expected={200})
+        except ApiError as error:
+            raise ApiError(f"Список политик · организация {org_id} · {error}") from None
+        rows = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or not all(
+            isinstance(row, dict) and all(isinstance(row.get(key), str) for key in ("id", "policy_type", "name"))
+            for row in rows
+        ):
+            raise ApiError("Settings Hub вернул неподдерживаемый формат списка политик.")
+        policies.extend(rows)
+        iteration_key = data.get("iteration_key")
+        if iteration_key is None:
+            return policies
+        if not isinstance(iteration_key, str) or not iteration_key or iteration_key in seen_keys:
+            raise ApiError("Settings Hub вернул некорректный ключ следующей страницы политик.")
+        seen_keys.add(iteration_key)
+    raise ApiError("Превышен предел страниц списка политик.")
 
 
 def create_policy(token, org_id, name, subjects, key, policy_type, settings):

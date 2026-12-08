@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from y360_policy_access.api import ApiError, create_policy, directory, policy_types
+from y360_policy_access.api import ApiError, create_policy, directory, list_policies, policy_types
 
 
 ALISA_SETTINGS = [{"setting_slug": "enabled", "value": {"type": "boolean", "boolean": True}}]
@@ -65,3 +65,19 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(post.kwargs["body"]["policy_type"], "another_type")
         self.assertEqual(put.args[0], "PUT")
         self.assertEqual(put.kwargs["headers"], {"If-Match": '"one"'})
+
+    @patch("y360_policy_access.api.upstream")
+    def test_list_policies_uses_documented_cursor(self, upstream):
+        rows = [
+            {"id": "p1", "policy_type": "disk_sharing_personal", "name": "Пилот"},
+            {"id": "p2", "policy_type": "alisa_business_access", "name": "Алиса"},
+        ]
+        upstream.side_effect = [
+            ({"items": rows[:1], "iteration_key": "next+page"}, {}),
+            ({"items": rows[1:]}, {}),
+        ]
+        self.assertEqual(list_policies("fake-token", "1234567"), rows)
+        self.assertEqual([call.args[:2] for call in upstream.call_args_list], [
+            ("GET", "https://cloud-api.yandex.net/v1/settings-hub/organizations/1234567/policies"),
+            ("GET", "https://cloud-api.yandex.net/v1/settings-hub/organizations/1234567/policies?iteration_key=next%2Bpage"),
+        ])
