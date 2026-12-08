@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Управление политиками доступа Яндекс 360 из терминала"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["prompt-toolkit>=3.0.52,<4"]
 
 [project.scripts]
 y360-policy = "y360_policy_access.cli:main"

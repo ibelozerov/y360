@@ -7,6 +7,9 @@ import sqlite3
 import warnings
 from pathlib import Path
 
+from prompt_toolkit import PromptSession
+from prompt_toolkit.completion import Completer, Completion
+
 from . import api
 from .credentials import config_path, load, save, validate
 from .operations import finish_operation, idempotency_key, operation_id
@@ -48,14 +51,42 @@ def print_text(value):
     return "".join(char for char in str(value) if char.isprintable())
 
 
+class SubjectCompleter(Completer):
+    def __init__(self, rows, selected):
+        self.rows = rows
+        self.selected = selected
+
+    def get_completions(self, document, complete_event):
+        text = document.text_before_cursor
+        query = text.removeprefix("/").strip().casefold()
+        if len(query) < 2 or text.startswith("@") or document.text_after_cursor:
+            return
+        count = 0
+        for row in self.rows:
+            if query not in row["search"]:
+                continue
+            mark = "[x]" if row["id"] in self.selected else "[ ]"
+            yield Completion("@" + row["id"], start_position=-len(text),
+                             display=f"{mark} {print_text(row['label'])}")
+            count += 1
+            if count == PAGE_SIZE:
+                break
+
+
 def select_rows(rows, label, *, multiple=False):
     selected = {}
     page = 0
     query = ""
     print(f"\n{label}")
     print("Команды: /поиск, n — далее, p — назад, q — отмена.")
+    read = input
+    by_id = {}
     if multiple:
-        print("Введите номера через пробел для выбора или снятия отметки. Enter — готово.")
+        by_id = {row["id"]: row for row in rows}
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            read = PromptSession(completer=SubjectCompleter(rows, selected)).prompt
+            print("Начните вводить имя, почту или ID. Выберите подсказку стрелками или Tab и нажмите Enter.")
+        print("Введите номера через пробел для выбора или снятия отметки. Пустой Enter — готово.")
     while True:
         matches = [row for row in rows if query in row["search"]]
         visible = matches[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
@@ -66,7 +97,7 @@ def select_rows(rows, label, *, multiple=False):
             print(f"{index:2}. {mark}{print_text(row['label'])}")
         pages = max(1, (len(matches) + PAGE_SIZE - 1) // PAGE_SIZE)
         print(f"Страница {page + 1} из {pages}." + (f" Выбрано: {len(selected)}." if multiple else ""))
-        command = input("> ").strip()
+        command = read("> ").strip()
         if command == "q":
             return None
         if not command and multiple:
@@ -80,18 +111,28 @@ def select_rows(rows, label, *, multiple=False):
         if command == "n":
             page = min(pages - 1, page + 1)
             continue
-        indices = command.split()
-        valid_indices = {str(n) for n in range(1, len(visible) + 1)}
-        if not indices or any(i not in valid_indices for i in indices):
-            print("Введите номер из списка или команду.")
-            continue
+        if multiple and command.startswith("@"):
+            row = by_id.get(command[1:])
+            if row is None:
+                print("Получатель не найден.")
+                continue
+            chosen = [row]
+        else:
+            indices = command.split()
+            valid_indices = {str(n) for n in range(1, len(visible) + 1)}
+            if not indices or any(i not in valid_indices for i in indices):
+                if multiple and command and not all(index.isdecimal() for index in indices):
+                    query, page = command.casefold(), 0
+                else:
+                    print("Введите номер из списка или команду.")
+                continue
+            chosen = [visible[int(index) - 1] for index in dict.fromkeys(indices)]
         if not multiple:
-            if len(indices) == 1:
-                return visible[int(indices[0]) - 1]["id"]
-            print("Выберите один тип политики.")
+            if len(chosen) == 1:
+                return chosen[0]["id"]
+            print("Выберите одну позицию.")
             continue
-        for index in dict.fromkeys(indices):
-            row = visible[int(index) - 1]
+        for row in chosen:
             if row["id"] in selected:
                 del selected[row["id"]]
             else:

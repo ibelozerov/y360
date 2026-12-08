@@ -6,6 +6,8 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+
+from prompt_toolkit.document import Document
 from unittest.mock import patch
 
 from y360_policy_access import api, cli
@@ -154,3 +156,17 @@ class CliTests(unittest.TestCase):
                          {"type": "group", "id": "43"}],
             "resource_assignments": resources,
         }, 'W/"latest"')
+
+    def test_suggest_matches_across_catalog_and_keeps_selected_marks(self):
+        rows = [{"id": str(i), "name": f"Группа {i}", "detail": ""} for i in range(20)]
+        choices = [{"id": row["id"], "label": row["name"], "search": row["name"].casefold()}
+                   for row in rows]
+        completer = cli.SubjectCompleter(choices, {"19": choices[19]})
+        suggestions = list(completer.get_completions(Document("ГРУППА 19"), None))
+        self.assertEqual([(item.text, item.display_text) for item in suggestions], [
+            ("@19", "[x] Группа 19"),
+        ])
+        with patch("builtins.input", side_effect=["1", "@19", ""]):
+            with redirect_stdout(StringIO()):
+                selected = cli.select_subjects(rows, "Выберите группы")
+        self.assertEqual([row["id"] for row in selected], ["0", "19"])
