@@ -1,3 +1,4 @@
+import csv
 import os
 import stat
 import tempfile
@@ -40,7 +41,7 @@ class CliTests(unittest.TestCase):
         row = {"id": "9007199254740993", "name": "Проверка", "detail": ""}
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("builtins.input", side_effect=["1", "Пилот", "", "1", "", "1", "", "д"]),
+            patch("builtins.input", side_effect=["1", "Пилот", "", "1", "", "1", "", "Y"]),
             patch.object(api, "policy_types", return_value=[{"id": "sample", "title": "Образец"}]),
             patch.object(api, "create_policy", return_value="p1") as create,
             redirect_stdout(StringIO()),
@@ -75,7 +76,7 @@ class CliTests(unittest.TestCase):
 
     def test_retry_uses_the_same_key_until_operation_succeeds(self):
         row = {"id": "42", "name": "Проверка", "detail": ""}
-        answers = ["1", "Пилот", "", "1", "", "д"]
+        answers = ["1", "Пилот", "", "1", "", "Y"]
         with (
             tempfile.TemporaryDirectory() as root,
             patch("builtins.input", side_effect=answers * 3),
@@ -105,3 +106,26 @@ class CliTests(unittest.TestCase):
             self.assertEqual(cli.main(["list"]), 0)
         get_policies.assert_called_once_with("fake-token", "7654321")
         self.assertIn("p1 · alisa_business_access · Пилот", output.getvalue())
+
+    def test_export_users_writes_csv_without_loading_groups(self):
+        rows = [{"id": "9007199254740993", "name": "=example", "detail": "test@example.com"}]
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch("y360_policy_access.cli.load", return_value=Credentials("7654321", "fake-token")),
+            patch.object(api, "directory", return_value=rows) as directory,
+            redirect_stdout(StringIO()),
+        ):
+            path = Path(root) / "export.csv"
+            self.assertEqual(cli.main(["export-users", "--output", str(path)]), 0)
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                self.assertEqual(list(csv.reader(stream)), [
+                    ["id", "name", "email"], ["9007199254740993", "'=example", "test@example.com"],
+                ])
+        directory.assert_called_once_with("fake-token", "7654321", "users")
+
+    def test_confirm_accepts_enter_and_english_answers(self):
+        with patch("builtins.input", side_effect=["", "N", "yes"]) as read:
+            self.assertTrue(cli.confirm("Continue?"))
+            self.assertFalse(cli.confirm("Continue?"))
+            self.assertTrue(cli.confirm("Continue?"))
+        read.assert_called_with("Continue? [Y/n]: ")

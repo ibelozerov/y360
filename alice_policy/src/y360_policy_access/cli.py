@@ -1,9 +1,11 @@
 import argparse
+import csv
 import getpass
 import json
 import sys
 import sqlite3
 import warnings
+from pathlib import Path
 
 from . import api
 from .credentials import config_path, load, save, validate
@@ -96,13 +98,22 @@ def select_rows(rows, label, *, multiple=False):
                 selected[row["id"]] = row
 
 
+def confirm(question):
+    while True:
+        answer = input(f"{question} [Y/n]: ").strip().casefold()
+        if answer in {"", "y", "yes"}:
+            return True
+        if answer in {"n", "no"}:
+            return False
+        print("Please enter Y or N.")
+
+
 def choose_type(credentials):
     try:
         types = api.policy_types(credentials.token, credentials.org_id)
     except api.ApiError as error:
         print(error, file=sys.stderr)
-        answer = input("Использовать известный тип «Доступ к Алисе AI»? [д/Н]: ").strip().casefold()
-        return ALISA_TYPE if answer in {"д", "да"} else None
+        return ALISA_TYPE if confirm("Use the known Alice AI access policy type?") else None
     if not types:
         print("Settings Hub вернул пустой список типов.")
         return None
@@ -164,7 +175,7 @@ def assign(credentials, catalog, operations_path):
         print(f"{title} ({len(rows)})")
         for item in rows:
             print(f"  {print_text(item['label'])}")
-    if input("Создать и назначить политику? [д/Н]: ").strip().casefold() not in {"д", "да"}:
+    if not confirm("Create and assign the policy?"):
         return
     operation = operation_id(credentials.org_id, policy_type, name)
     try:
@@ -180,6 +191,27 @@ def assign(credentials, catalog, operations_path):
         finish_operation(operations_path, operation, key)
     except sqlite3.Error:
         print("Не удалось удалить завершённую операцию из локального журнала.", file=sys.stderr)
+
+
+def csv_cell(value):
+    text = str(value or "")
+    if text.startswith(("\t", "\r", "\n")) or text.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+def export_users(credentials, output=None):
+    path = Path(output or f"users-{credentials.org_id}.csv").expanduser()
+    if path.exists():
+        raise ValueError(f"Файл уже существует: {path}. Укажите другой путь.")
+    users = api.directory(credentials.token, credentials.org_id, "users")
+    with path.open("x", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("id", "name", "email"))
+        for user in users:
+            writer.writerow(csv_cell(user[field]) for field in ("id", "name", "detail"))
+    print(f"Пользователей: {len(users)}. Файл: {path.resolve()}")
+    return 0
 
 
 def show_policies(credentials):
@@ -225,7 +257,7 @@ def menu(path):
         credentials, catalog = login(path)
     while True:
         print(f"\nЯндекс 360 · организация {credentials.org_id}")
-        print("1. Создать и назначить политику\n2. Сменить организацию или токен\n3. Проверить права токена\n4. Список созданных политик\n0. Выход")
+        print("1. Создать и назначить политику\n2. Сменить организацию или токен\n3. Проверить права токена\n4. Список созданных политик\n5. Скачать список пользователей (CSV)\n0. Выход")
         choice = input("> ").strip()
         try:
             if choice == "0":
@@ -240,17 +272,24 @@ def menu(path):
                 check_access(credentials)
             elif choice == "4":
                 show_policies(credentials)
+            elif choice == "5":
+                default = f"users-{credentials.org_id}.csv"
+                path_value = input(f"Путь к CSV [{default}]: ").strip()
+                export_users(credentials, path_value or default)
             else:
-                print("Введите 1, 2, 3, 4 или 0.")
+                print("Введите 1, 2, 3, 4, 5 или 0.")
         except (api.ApiError, ValueError, OSError) as error:
             report(error)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Политики доступа Яндекс 360")
-    parser.add_argument("command", nargs="?", default="menu", choices=("menu", "login", "logout", "check", "list"),
-                        help="menu — меню, login — сохранить вход, logout — удалить вход, check — проверить права, list — показать политики")
+    parser.add_argument("command", nargs="?", default="menu", choices=("menu", "login", "logout", "check", "list", "export-users"),
+                        help="menu — меню, login — сохранить вход, logout — удалить вход, check — проверить права, list — показать политики, export-users — выгрузить CSV")
+    parser.add_argument("-o", "--output", help="путь к CSV для команды export-users")
     args = parser.parse_args(argv)
+    if args.output is not None and args.command != "export-users":
+        parser.error("--output доступен только для export-users")
     path = config_path()
     try:
         if args.command == "logout":
@@ -262,10 +301,12 @@ def main(argv=None):
             except ValueError:
                 previous = None
             login(path, previous)
-        elif args.command in ("check", "list"):
+        elif args.command in ("check", "list", "export-users"):
             credentials = load(path)
             if credentials is None:
                 raise ValueError("Сначала сохраните вход командой login.")
+            if args.command == "export-users":
+                return export_users(credentials, args.output)
             return check_access(credentials) if args.command == "check" else show_policies(credentials)
         else:
             return menu(path)
