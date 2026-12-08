@@ -101,11 +101,12 @@ class CliTests(unittest.TestCase):
         with (
             patch("y360_policy_access.cli.load", return_value=Credentials("7654321", "fake-token")),
             patch.object(api, "list_policies", return_value=rows) as get_policies,
+            patch.object(api, "policy_etag", return_value='W/"v1"'),
             redirect_stdout(StringIO()) as output,
         ):
             self.assertEqual(cli.main(["list"]), 0)
         get_policies.assert_called_once_with("fake-token", "7654321")
-        self.assertIn("p1 · alisa_business_access · Пилот", output.getvalue())
+        self.assertIn('p1 · alisa_business_access · Пилот · ETag: W/"v1"', output.getvalue())
 
     def test_export_users_writes_csv_without_loading_groups(self):
         rows = [{"id": "9007199254740993", "name": "=example", "detail": "test@example.com"}]
@@ -129,3 +130,27 @@ class CliTests(unittest.TestCase):
             self.assertFalse(cli.confirm("Continue?"))
             self.assertTrue(cli.confirm("Continue?"))
         read.assert_called_with("Continue? [Y/n]: ")
+
+    def test_select_policy_and_append_subjects_preserving_existing_assignments(self):
+        policies = [{"id": "p1", "policy_type": "alisa_business_access", "name": "Пилот"}]
+        resources = [{"subject_scope": "selected", "subjects": [],
+                      "resources": [{"type": "SHARED_DISK", "id": "disk1"}]}]
+        assignments = {"subjects": [{"type": "group", "id": "42"}], "resource_assignments": resources}
+        users = [{"id": "42", "name": "Пользователь", "detail": ""}]
+        groups = [{"id": "42", "name": "Старая группа", "detail": ""},
+                  {"id": "43", "name": "Новая группа", "detail": ""}]
+        with (
+            patch("builtins.input", side_effect=["1", "3", "1", "", "1", "", "Y"]),
+            patch.object(api, "list_policies", return_value=policies),
+            patch.object(api, "policy_etag", return_value='"old"'),
+            patch.object(api, "read_assignments", return_value=(assignments, 'W/"latest"')),
+            patch.object(api, "directory", side_effect=[users, groups]),
+            patch.object(api, "replace_assignments") as write,
+            redirect_stdout(StringIO()),
+        ):
+            cli.show_policies(Credentials("7654321", "fake-token"), interactive=True)
+        write.assert_called_once_with("fake-token", "7654321", "p1", {
+            "subjects": [{"type": "group", "id": "42"}, {"type": "user", "id": "42"},
+                         {"type": "group", "id": "43"}],
+            "resource_assignments": resources,
+        }, 'W/"latest"')

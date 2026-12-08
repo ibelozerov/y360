@@ -30,7 +30,7 @@ def upstream(method, url, token, *, expected, headers=None, body=None):
             details = {
                 401: "Проверьте OAuth-токен.",
                 403: "Проверьте права администратора и scopes токена.",
-                412: "Версия политики изменилась.",
+                412: "Версия политики изменилась. Перечитайте назначения и повторите выбор.",
                 429: "Превышен лимит запросов.",
             }
             message = f"Яндекс API вернул HTTP {response.status}. {details.get(response.status, '')}".strip()
@@ -153,6 +153,37 @@ def list_policies(token, org_id):
     raise ApiError("Превышен предел страниц списка политик.")
 
 
+def policy_url(org_id, policy_id):
+    return f"{SETTINGS_HUB}/{org_id}/policies/{quote(policy_id, safe='')}"
+
+
+def policy_etag(token, org_id, policy_id):
+    _, headers = upstream("GET", policy_url(org_id, policy_id), token, expected={200})
+    etag = headers.get("ETag")
+    if not etag:
+        raise ApiError("Ответ чтения политики не содержит ETag.")
+    return etag
+
+
+def read_assignments(token, org_id, policy_id):
+    etag = policy_etag(token, org_id, policy_id)
+    data, _ = upstream("GET", f"{policy_url(org_id, policy_id)}/assignments", token, expected={200})
+    if not isinstance(data, dict):
+        raise ApiError("Settings Hub вернул неподдерживаемый формат назначений.")
+    subjects, resources = data.get("subjects"), data.get("resource_assignments")
+    if not isinstance(subjects, list) or not isinstance(resources, list) or not all(
+        isinstance(subject, dict) and isinstance(subject.get("type"), str)
+        and isinstance(subject.get("id"), str) for subject in subjects
+    ):
+        raise ApiError("Settings Hub вернул неполные назначения. Изменения не отправлены.")
+    return {"subjects": subjects, "resource_assignments": resources}, etag
+
+
+def replace_assignments(token, org_id, policy_id, assignments, etag):
+    upstream("PUT", f"{policy_url(org_id, policy_id)}/assignments", token,
+             expected={200, 204}, headers={"If-Match": etag}, body=assignments)
+
+
 def create_policy(token, org_id, name, subjects, key, policy_type, settings):
     policies = f"{SETTINGS_HUB}/{org_id}/policies"
     policy_id = None
@@ -165,7 +196,7 @@ def create_policy(token, org_id, name, subjects, key, policy_type, settings):
         if type(identifier) not in (str, int) or not str(identifier):
             raise ApiError("В ответе отсутствует ID политики.")
         policy_id = str(identifier)
-        policy = f"{policies}/{quote(policy_id, safe='')}"
+        policy = policy_url(org_id, policy_id)
         etag = headers.get("ETag")
         if not etag:
             raise ApiError("Ответ создания не содержит ETag.")
@@ -177,9 +208,7 @@ def create_policy(token, org_id, name, subjects, key, policy_type, settings):
             if not etag:
                 raise ApiError("Ответ обновления настроек не содержит ETag.")
         stage = "Назначение пользователей и групп"
-        upstream("PUT", f"{policy}/assignments", token, expected={200, 204},
-                 headers={"If-Match": etag},
-                 body={"subjects": subjects, "resource_assignments": []})
+        replace_assignments(token, org_id, policy_id, {"subjects": subjects, "resource_assignments": []}, etag)
         return policy_id
     except ApiError as error:
         raise ApiError(f"{stage} · {error}", policy_id) from None

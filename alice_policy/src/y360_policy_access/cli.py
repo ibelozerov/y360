@@ -214,11 +214,65 @@ def export_users(credentials, output=None):
     return 0
 
 
-def show_policies(credentials):
+def add_policy_subjects(credentials, policy_id):
+    token, org_id = credentials.token, credentials.org_id
+    assignments, etag = api.read_assignments(token, org_id, policy_id)
+    print(f"Политика {print_text(policy_id)} · ETag {print_text(etag)}")
+    for subject in assignments["subjects"]:
+        print(f"  {print_text(subject['type'])} · {print_text(subject['id'])}")
+    print(f"Ресурсных назначений: {len(assignments['resource_assignments'])}")
+    target = input("Добавить 1 — пользователей, 2 — группы, 3 — обе категории, Enter — назад: ").strip()
+    if not target:
+        return
+    if target not in {"1", "2", "3"}:
+        raise ValueError("Введите 1, 2 или 3.")
+    existing = {(subject["type"], subject["id"]) for subject in assignments["subjects"]}
+    additions = []
+    for option, kind, resource, title in (
+        ("1", "user", "users", "Выберите пользователей"),
+        ("2", "group", "groups", "Выберите группы"),
+    ):
+        if target not in {option, "3"}:
+            continue
+        rows = [row for row in api.directory(token, org_id, resource) if (kind, row["id"]) not in existing]
+        chosen = select_subjects(rows, title)
+        if chosen is None:
+            return
+        additions.extend((kind, row) for row in chosen)
+    if not additions:
+        print("Новые получатели не выбраны.")
+        return
+    print(f"Новые назначения для политики {print_text(policy_id)}:")
+    for kind, row in additions:
+        print(f"  {kind} · {print_text(row['label'])}")
+    if not confirm("Add these users and groups to the policy?"):
+        return
+    assignments["subjects"] = [
+        *assignments["subjects"], *({"type": kind, "id": row["id"]} for kind, row in additions),
+    ]
+    api.replace_assignments(token, org_id, policy_id, assignments, etag)
+    print(f"Добавлено назначений: {len(additions)}.")
+
+
+def show_policies(credentials, *, interactive=False):
     policies = api.list_policies(credentials.token, credentials.org_id)
     print(f"Организация {credentials.org_id} · созданных политик: {len(policies)}")
+    rows = []
     for policy in policies:
-        print(" · ".join(print_text(policy[key]) for key in ("id", "policy_type", "name")))
+        policy_id = policy["id"]
+        try:
+            etag = api.policy_etag(credentials.token, credentials.org_id, policy_id)
+        except api.ApiError as error:
+            etag = f"недоступен ({error})"
+        label = " · ".join([policy_id, policy["policy_type"], policy["name"], f"ETag: {etag}"])
+        rows.append({"id": policy_id, "label": label, "search": label.casefold()})
+    if interactive and rows:
+        policy_id = select_rows(rows, "Выберите политику")
+        if policy_id is not None:
+            add_policy_subjects(credentials, policy_id)
+    elif not interactive:
+        for row in rows:
+            print(print_text(row["label"]))
     return 0
 
 
@@ -271,7 +325,7 @@ def menu(path):
             elif choice == "3":
                 check_access(credentials)
             elif choice == "4":
-                show_policies(credentials)
+                show_policies(credentials, interactive=True)
             elif choice == "5":
                 default = f"users-{credentials.org_id}.csv"
                 path_value = input(f"Путь к CSV [{default}]: ").strip()
